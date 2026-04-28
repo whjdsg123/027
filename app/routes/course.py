@@ -1,234 +1,442 @@
-from datetime import datetime, date
+from datetime import datetime, date, time
 from flask import Blueprint, request, jsonify
 from app import db
-from app.models.health import HealthRecord, Vaccination, GrowthRecord, MedicalVisit, MedicalType
+from app.models.course import (
+    Course, CourseSchedule, Enrollment, CourseAttendance, CourseMaterial,
+    CourseStatus, EnrollmentStatus, DayOfWeek
+)
 from app.models.child import Child
+from app.models.user import Teacher, Class
 
-health_bp = Blueprint('health', __name__)
+course_bp = Blueprint('course', __name__)
 
 
-@health_bp.route('/records', methods=['GET'])
-def get_health_records():
-    child_id = request.args.get('child_id', type=int)
+@course_bp.route('/courses', methods=['GET'])
+def get_courses():
+    teacher_id = request.args.get('teacher_id', type=int)
+    class_level = request.args.get('class_level')
+    course_type = request.args.get('type')
+    status = request.args.get('status')
     page = request.args.get('page', 1, type=int)
     per_page = request.args.get('per_page', 20, type=int)
     
-    query = HealthRecord.query
-    if child_id:
-        query = query.filter_by(child_id=child_id)
+    query = Course.query
     
-    pagination = query.order_by(HealthRecord.record_date.desc()).paginate(
+    if teacher_id:
+        query = query.filter_by(teacher_id=teacher_id)
+    if class_level:
+        query = query.filter_by(class_level=class_level)
+    if course_type:
+        query = query.filter_by(course_type=course_type)
+    if status:
+        query = query.filter_by(status=CourseStatus(status))
+    
+    pagination = query.order_by(Course.created_at.desc()).paginate(
         page=page, per_page=per_page, error_out=False
     )
     
     return jsonify({
         'success': True,
-        'data': [record.to_dict() for record in pagination.items],
+        'data': [c.to_dict() for c in pagination.items],
         'total': pagination.total,
         'page': page,
         'per_page': per_page
     })
 
 
-@health_bp.route('/records/<int:record_id>', methods=['GET'])
-def get_health_record(record_id):
-    record = HealthRecord.query.get_or_404(record_id)
-    return jsonify({'success': True, 'data': record.to_dict()})
+@course_bp.route('/courses/<int:course_id>', methods=['GET'])
+def get_course(course_id):
+    course = Course.query.get_or_404(course_id)
+    
+    course_data = course.to_dict()
+    course_data['schedules'] = [s.to_dict() for s in course.schedules]
+    course_data['materials'] = [m.to_dict() for m in course.materials]
+    
+    return jsonify({'success': True, 'data': course_data})
 
 
-@health_bp.route('/records', methods=['POST'])
-def create_health_record():
+@course_bp.route('/courses', methods=['POST'])
+def create_course():
     data = request.get_json()
     
-    child = Child.query.get(data.get('child_id'))
-    if not child:
-        return jsonify({'success': False, 'message': '幼儿不存在'}), 404
+    if data.get('teacher_id'):
+        teacher = Teacher.query.get(data.get('teacher_id'))
+        if not teacher:
+            return jsonify({'success': False, 'message': '教师不存在'}), 404
     
-    record = HealthRecord(
-        child_id=data['child_id'],
-        record_date=datetime.strptime(data['record_date'], '%Y-%m-%d').date() if data.get('record_date') else date.today(),
-        medical_type=MedicalType(data['medical_type']),
+    course_no = data.get('course_no') or f"CRS{datetime.now().strftime('%Y%m%d%H%M%S')}"
+    
+    course = Course(
+        course_no=course_no,
+        name=data['name'],
         description=data.get('description'),
-        diagnosis=data.get('diagnosis'),
-        treatment=data.get('treatment'),
-        doctor_name=data.get('doctor_name'),
-        hospital=data.get('hospital'),
+        course_type=data.get('course_type'),
+        class_level=data.get('class_level'),
+        teacher_id=data.get('teacher_id'),
+        max_students=data.get('max_students', 30),
+        current_students=0,
+        start_date=datetime.strptime(data['start_date'], '%Y-%m-%d').date() if data.get('start_date') else None,
+        end_date=datetime.strptime(data['end_date'], '%Y-%m-%d').date() if data.get('end_date') else None,
+        status=CourseStatus.DRAFT,
+        location=data.get('location'),
+        materials=data.get('materials'),
         notes=data.get('notes')
     )
     
-    db.session.add(record)
+    db.session.add(course)
     db.session.commit()
     
-    return jsonify({'success': True, 'data': record.to_dict(), 'message': '健康记录创建成功'}), 201
+    return jsonify({'success': True, 'data': course.to_dict(), 'message': '课程创建成功'}), 201
 
 
-@health_bp.route('/records/<int:record_id>', methods=['PUT'])
-def update_health_record(record_id):
-    record = HealthRecord.query.get_or_404(record_id)
+@course_bp.route('/courses/<int:course_id>', methods=['PUT'])
+def update_course(course_id):
+    course = Course.query.get_or_404(course_id)
     data = request.get_json()
     
-    if 'medical_type' in data:
-        record.medical_type = MedicalType(data['medical_type'])
-    if 'description' in data:
-        record.description = data['description']
-    if 'diagnosis' in data:
-        record.diagnosis = data['diagnosis']
-    if 'treatment' in data:
-        record.treatment = data['treatment']
-    if 'doctor_name' in data:
-        record.doctor_name = data['doctor_name']
-    if 'hospital' in data:
-        record.hospital = data['hospital']
-    if 'notes' in data:
-        record.notes = data['notes']
-    
-    db.session.commit()
-    return jsonify({'success': True, 'data': record.to_dict(), 'message': '健康记录更新成功'})
-
-
-@health_bp.route('/records/<int:record_id>', methods=['DELETE'])
-def delete_health_record(record_id):
-    record = HealthRecord.query.get_or_404(record_id)
-    db.session.delete(record)
-    db.session.commit()
-    return jsonify({'success': True, 'message': '健康记录删除成功'})
-
-
-@health_bp.route('/vaccinations', methods=['GET'])
-def get_vaccinations():
-    child_id = request.args.get('child_id', type=int)
-    is_expiring_soon = request.args.get('is_expiring_soon', type=bool)
-    is_overdue = request.args.get('is_overdue', type=bool)
-    
-    query = Vaccination.query
-    if child_id:
-        query = query.filter_by(child_id=child_id)
-    if is_expiring_soon:
-        today = date.today()
-        query = query.filter(
-            Vaccination.next_due_date >= today,
-            Vaccination.next_due_date <= date(today.year, today.month + 1, today.day)
-        )
-    if is_overdue:
-        query = query.filter(Vaccination.next_due_date < date.today())
-    
-    vaccinations = query.order_by(Vaccination.next_due_date.asc()).all()
-    return jsonify({'success': True, 'data': [v.to_dict() for v in vaccinations]})
-
-
-@health_bp.route('/vaccinations', methods=['POST'])
-def create_vaccination():
-    data = request.get_json()
-    
-    child = Child.query.get(data.get('child_id'))
-    if not child:
-        return jsonify({'success': False, 'message': '幼儿不存在'}), 404
-    
-    vaccination = Vaccination(
-        child_id=data['child_id'],
-        vaccine_name=data['vaccine_name'],
-        vaccine_type=data.get('vaccine_type'),
-        scheduled_date=datetime.strptime(data['scheduled_date'], '%Y-%m-%d').date() if data.get('scheduled_date') else None,
-        administered_date=datetime.strptime(data['administered_date'], '%Y-%m-%d').date() if data.get('administered_date') else None,
-        administered=data.get('administered', False),
-        next_due_date=datetime.strptime(data['next_due_date'], '%Y-%m-%d').date() if data.get('next_due_date') else None,
-        notes=data.get('notes')
-    )
-    
-    db.session.add(vaccination)
-    db.session.commit()
-    
-    return jsonify({'success': True, 'data': vaccination.to_dict(), 'message': '疫苗记录创建成功'}), 201
-
-
-@health_bp.route('/vaccinations/<int:vaccination_id>', methods=['PUT'])
-def update_vaccination(vaccination_id):
-    vaccination = Vaccination.query.get_or_404(vaccination_id)
-    data = request.get_json()
-    
-    for key in ['vaccine_name', 'vaccine_type', 'administered', 'notes']:
+    for key in ['name', 'description', 'course_type', 'class_level', 'location', 'materials', 'notes', 'max_students']:
         if key in data:
-            setattr(vaccination, key, data[key])
+            setattr(course, key, data[key])
     
-    for date_key in ['scheduled_date', 'administered_date', 'next_due_date']:
-        if date_key in data and data[date_key]:
-            setattr(vaccination, date_key, datetime.strptime(data[date_key], '%Y-%m-%d').date())
+    if 'teacher_id' in data:
+        course.teacher_id = data['teacher_id']
+    if 'start_date' in data and data['start_date']:
+        course.start_date = datetime.strptime(data['start_date'], '%Y-%m-%d').date()
+    if 'end_date' in data and data['end_date']:
+        course.end_date = datetime.strptime(data['end_date'], '%Y-%m-%d').date()
+    if 'status' in data:
+        course.status = CourseStatus(data['status'])
     
     db.session.commit()
-    return jsonify({'success': True, 'data': vaccination.to_dict(), 'message': '疫苗记录更新成功'})
-
-
-@health_bp.route('/growth-records', methods=['GET'])
-def get_growth_records():
-    child_id = request.args.get('child_id', type=int)
-    if not child_id:
-        return jsonify({'success': False, 'message': '请提供child_id'}), 400
     
-    records = GrowthRecord.query.filter_by(child_id=child_id).order_by(GrowthRecord.record_date.desc()).all()
-    return jsonify({'success': True, 'data': [r.to_dict() for r in records]})
+    return jsonify({'success': True, 'data': course.to_dict(), 'message': '课程更新成功'})
 
 
-@health_bp.route('/growth-records', methods=['POST'])
-def create_growth_record():
+@course_bp.route('/courses/<int:course_id>', methods=['DELETE'])
+def delete_course(course_id):
+    course = Course.query.get_or_404(course_id)
+    
+    if course.current_students > 0:
+        return jsonify({'success': False, 'message': '课程还有学生，无法删除'}), 400
+    
+    course.status = CourseStatus.CANCELLED
+    db.session.commit()
+    
+    return jsonify({'success': True, 'message': '课程已取消'})
+
+
+@course_bp.route('/courses/<int:course_id>/schedules', methods=['GET'])
+def get_course_schedules(course_id):
+    course = Course.query.get_or_404(course_id)
+    return jsonify({
+        'success': True,
+        'data': [s.to_dict() for s in course.schedules]
+    })
+
+
+@course_bp.route('/courses/<int:course_id>/schedules', methods=['POST'])
+def add_course_schedule(course_id):
+    course = Course.query.get_or_404(course_id)
+    data = request.get_json()
+    
+    try:
+        start_time = datetime.strptime(data['start_time'], '%H:%M').time()
+        end_time = datetime.strptime(data['end_time'], '%H:%M').time()
+    except (KeyError, ValueError):
+        return jsonify({'success': False, 'message': '请提供有效的开始和结束时间 (HH:MM)'}), 400
+    
+    schedule = CourseSchedule(
+        course_id=course_id,
+        day_of_week=DayOfWeek(data['day_of_week']),
+        start_time=start_time,
+        end_time=end_time,
+        location=data.get('location'),
+        notes=data.get('notes')
+    )
+    
+    db.session.add(schedule)
+    db.session.commit()
+    
+    return jsonify({'success': True, 'data': schedule.to_dict(), 'message': '课程时间添加成功'}), 201
+
+
+@course_bp.route('/courses/<int:course_id>/schedules/<int:schedule_id>', methods=['DELETE'])
+def delete_course_schedule(course_id, schedule_id):
+    schedule = CourseSchedule.query.filter_by(
+        id=schedule_id,
+        course_id=course_id
+    ).first_or_404()
+    
+    db.session.delete(schedule)
+    db.session.commit()
+    
+    return jsonify({'success': True, 'message': '课程时间已删除'})
+
+
+@course_bp.route('/courses/<int:course_id>/enrollments', methods=['GET'])
+def get_course_enrollments(course_id):
+    course = Course.query.get_or_404(course_id)
+    
+    enrollments = Enrollment.query.filter_by(course_id=course_id).all()
+    
+    return jsonify({
+        'success': True,
+        'data': {
+            'course': course.to_dict(),
+            'enrollments': [e.to_dict() for e in enrollments],
+            'count': len(enrollments)
+        }
+    })
+
+
+@course_bp.route('/courses/<int:course_id>/enroll', methods=['POST'])
+def enroll_student(course_id):
+    course = Course.query.get_or_404(course_id)
     data = request.get_json()
     
     child = Child.query.get(data.get('child_id'))
     if not child:
         return jsonify({'success': False, 'message': '幼儿不存在'}), 404
     
-    record = GrowthRecord(
-        child_id=data['child_id'],
-        record_date=datetime.strptime(data['record_date'], '%Y-%m-%d').date() if data.get('record_date') else date.today(),
-        height=data.get('height'),
-        weight=data.get('weight'),
-        head_circumference=data.get('head_circumference'),
-        bmi=data.get('bmi'),
+    existing = Enrollment.query.filter_by(
+        course_id=course_id,
+        child_id=data.get('child_id')
+    ).first()
+    
+    if existing and existing.status != EnrollmentStatus.DROPPED:
+        return jsonify({'success': False, 'message': '该幼儿已报名此课程'}), 400
+    
+    if course.current_students >= course.max_students:
+        return jsonify({'success': False, 'message': '课程已满'}), 400
+    
+    enrollment = Enrollment(
+        course_id=course_id,
+        child_id=data.get('child_id'),
+        enrollment_date=date.today(),
+        status=EnrollmentStatus.ENROLLED,
+        progress=0,
+        attendance_count=0,
         notes=data.get('notes')
     )
     
-    db.session.add(record)
+    course.current_students += 1
+    
+    db.session.add(enrollment)
     db.session.commit()
     
-    return jsonify({'success': True, 'data': record.to_dict(), 'message': '成长记录创建成功'}), 201
+    return jsonify({'success': True, 'data': enrollment.to_dict(), 'message': '报名成功'}), 201
 
 
-@health_bp.route('/medical-visits', methods=['GET'])
-def get_medical_visits():
-    child_id = request.args.get('child_id', type=int)
-    is_return_visit = request.args.get('is_return_visit', type=bool)
+@course_bp.route('/courses/<int:course_id>/enrollments/<int:enrollment_id>', methods=['PUT'])
+def update_enrollment(course_id, enrollment_id):
+    enrollment = Enrollment.query.filter_by(
+        id=enrollment_id,
+        course_id=course_id
+    ).first_or_404()
+    data = request.get_json()
     
-    query = MedicalVisit.query
+    if 'status' in data:
+        new_status = EnrollmentStatus(data['status'])
+        if enrollment.status == EnrollmentStatus.ENROLLED and new_status == EnrollmentStatus.DROPPED:
+            course = Course.query.get(course_id)
+            if course and course.current_students > 0:
+                course.current_students -= 1
+        
+        enrollment.status = new_status
+    
+    for key in ['progress', 'grade', 'attendance_count', 'notes']:
+        if key in data:
+            setattr(enrollment, key, data[key])
+    
+    db.session.commit()
+    
+    return jsonify({'success': True, 'data': enrollment.to_dict(), 'message': '报名信息更新成功'})
+
+
+@course_bp.route('/courses/<int:course_id>/attendance', methods=['POST'])
+def record_attendance(course_id):
+    course = Course.query.get_or_404(course_id)
+    data = request.get_json()
+    
+    attendance_date = datetime.strptime(data['attendance_date'], '%Y-%m-%d').date() if data.get('attendance_date') else date.today()
+    
+    attendance_records = []
+    enrollment_ids = data.get('enrollment_ids', [])
+    
+    for enrollment_id in enrollment_ids:
+        enrollment = Enrollment.query.get(enrollment_id)
+        if not enrollment or enrollment.course_id != course_id:
+            continue
+        
+        existing = CourseAttendance.query.filter_by(
+            enrollment_id=enrollment_id,
+            attendance_date=attendance_date
+        ).first()
+        
+        if existing:
+            continue
+        
+        is_present = data.get(f'is_present_{enrollment_id}', True)
+        
+        attendance = CourseAttendance(
+            enrollment_id=enrollment_id,
+            course_id=course_id,
+            child_id=enrollment.child_id,
+            attendance_date=attendance_date,
+            is_present=is_present,
+            notes=data.get(f'notes_{enrollment_id}')
+        )
+        
+        if is_present:
+            enrollment.attendance_count += 1
+        
+        db.session.add(attendance)
+        attendance_records.append(attendance)
+    
+    db.session.commit()
+    
+    return jsonify({
+        'success': True,
+        'data': {
+            'count': len(attendance_records),
+            'attendance_date': attendance_date.isoformat()
+        },
+        'message': f'已记录 {len(attendance_records)} 条考勤记录'
+    })
+
+
+@course_bp.route('/courses/<int:course_id>/attendance', methods=['GET'])
+def get_course_attendance(course_id):
+    course = Course.query.get_or_404(course_id)
+    attendance_date = request.args.get('attendance_date')
+    child_id = request.args.get('child_id', type=int)
+    
+    query = CourseAttendance.query.filter_by(course_id=course_id)
+    
+    if attendance_date:
+        query = query.filter_by(attendance_date=datetime.strptime(attendance_date, '%Y-%m-%d').date())
     if child_id:
         query = query.filter_by(child_id=child_id)
-    if is_return_visit is not None:
-        query = query.filter_by(is_return_visit=is_return_visit)
     
-    visits = query.order_by(MedicalVisit.visit_date.desc()).all()
-    return jsonify({'success': True, 'data': [v.to_dict() for v in visits]})
+    attendances = query.order_by(CourseAttendance.attendance_date.desc()).all()
+    
+    return jsonify({
+        'success': True,
+        'data': [a.to_dict() for a in attendances]
+    })
 
 
-@health_bp.route('/medical-visits', methods=['POST'])
-def create_medical_visit():
+@course_bp.route('/courses/<int:course_id>/materials', methods=['GET'])
+def get_course_materials(course_id):
+    course = Course.query.get_or_404(course_id)
+    
+    materials = CourseMaterial.query.filter_by(
+        course_id=course_id,
+        is_visible=True
+    ).order_by(CourseMaterial.sort_order.asc()).all()
+    
+    return jsonify({
+        'success': True,
+        'data': [m.to_dict() for m in materials]
+    })
+
+
+@course_bp.route('/courses/<int:course_id>/materials', methods=['POST'])
+def add_course_material(course_id):
+    course = Course.query.get_or_404(course_id)
     data = request.get_json()
     
-    child = Child.query.get(data.get('child_id'))
-    if not child:
-        return jsonify({'success': False, 'message': '幼儿不存在'}), 404
-    
-    visit = MedicalVisit(
-        child_id=data['child_id'],
-        visit_date=datetime.strptime(data['visit_date'], '%Y-%m-%d').date() if data.get('visit_date') else date.today(),
-        hospital=data.get('hospital'),
-        department=data.get('department'),
-        doctor_name=data.get('doctor_name'),
-        diagnosis=data.get('diagnosis'),
-        prescription=data.get('prescription'),
-        is_return_visit=data.get('is_return_visit', False),
-        return_visit_date=datetime.strptime(data['return_visit_date'], '%Y-%m-%d').date() if data.get('return_visit_date') else None,
-        notes=data.get('notes')
+    material = CourseMaterial(
+        course_id=course_id,
+        title=data['title'],
+        description=data.get('description'),
+        file_name=data.get('file_name'),
+        file_path=data.get('file_path'),
+        file_type=data.get('file_type'),
+        file_size=data.get('file_size'),
+        week_number=data.get('week_number'),
+        sort_order=data.get('sort_order', 0),
+        is_visible=data.get('is_visible', True)
     )
     
-    db.session.add(visit)
+    db.session.add(material)
     db.session.commit()
     
-    return jsonify({'success': True, 'data': visit.to_dict(), 'message': '就医记录创建成功'}), 201
+    return jsonify({'success': True, 'data': material.to_dict(), 'message': '教材添加成功'}), 201
+
+
+@course_bp.route('/courses/<int:course_id>/materials/<int:material_id>', methods=['DELETE'])
+def delete_course_material(course_id, material_id):
+    material = CourseMaterial.query.filter_by(
+        id=material_id,
+        course_id=course_id
+    ).first_or_404()
+    
+    db.session.delete(material)
+    db.session.commit()
+    
+    return jsonify({'success': True, 'message': '教材已删除'})
+
+
+@course_bp.route('/my-courses', methods=['GET'])
+def get_my_courses():
+    teacher_id = request.args.get('teacher_id', type=int)
+    child_id = request.args.get('child_id', type=int)
+    status = request.args.get('status')
+    
+    query = Course.query
+    
+    if teacher_id:
+        query = query.filter_by(teacher_id=teacher_id)
+    if child_id:
+        enrollments = Enrollment.query.filter_by(child_id=child_id)
+        if status:
+            enrollments = enrollments.filter_by(status=EnrollmentStatus(status))
+        course_ids = [e.course_id for e in enrollments]
+        query = query.filter(Course.id.in_(course_ids))
+    elif status:
+        query = query.filter_by(status=CourseStatus(status))
+    
+    courses = query.order_by(Course.start_date.desc()).all()
+    
+    return jsonify({
+        'success': True,
+        'data': [c.to_dict() for c in courses]
+    })
+
+
+@course_bp.route('/statistics', methods=['GET'])
+def get_course_statistics():
+    teacher_id = request.args.get('teacher_id', type=int)
+    
+    query = Course.query
+    if teacher_id:
+        query = query.filter_by(teacher_id=teacher_id)
+    
+    courses = query.all()
+    
+    total_courses = len(courses)
+    draft_count = sum(1 for c in courses if c.status == CourseStatus.DRAFT)
+    published_count = sum(1 for c in courses if c.status == CourseStatus.PUBLISHED)
+    archived_count = sum(1 for c in courses if c.status == CourseStatus.ARCHIVED)
+    cancelled_count = sum(1 for c in courses if c.status == CourseStatus.CANCELLED)
+    
+    total_students = sum(c.current_students for c in courses)
+    max_capacity = sum(c.max_students for c in courses)
+    occupancy_rate = round(total_students / max_capacity * 100, 2) if max_capacity > 0 else 0
+    
+    return jsonify({
+        'success': True,
+        'data': {
+            'total_courses': total_courses,
+            'by_status': {
+                'draft': draft_count,
+                'published': published_count,
+                'archived': archived_count,
+                'cancelled': cancelled_count
+            },
+            'total_students': total_students,
+            'max_capacity': max_capacity,
+            'occupancy_rate': occupancy_rate
+        }
+    })

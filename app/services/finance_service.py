@@ -1,242 +1,269 @@
 from datetime import datetime, date, timedelta
-from flask import Blueprint, request, jsonify
+from decimal import Decimal
 from app import db
-from app.models.notification import Notification, Todo, NotificationType, NotificationPriority, TodoStatus
-from app.models.child import Child
-from app.models.user import User
-
-notification_bp = Blueprint('notification', __name__)
+from app.models.finance import FeeAccount, FeeStatus, Semester, FeeStandard, FeeType, Refund, RefundReason, FeeConsumption
+from app.models.child import Child, Attendance, AttendanceStatus
+from app.models.notification import Notification, NotificationType, NotificationPriority
 
 
-@notification_bp.route('/notifications', methods=['GET'])
-def get_notifications():
-    user_id = request.args.get('user_id', type=int)
-    is_read = request.args.get('is_read', type=bool)
-    type_filter = request.args.get('type')
-    page = request.args.get('page', 1, type=int)
-    per_page = request.args.get('per_page', 20, type=int)
+class FinanceService:
     
-    query = Notification.query
-    if user_id:
-        query = query.filter_by(user_id=user_id)
-    if is_read is not None:
-        query = query.filter_by(is_read=is_read)
-    if type_filter:
-        query = query.filter_by(type=NotificationType(type_filter))
-    
-    pagination = query.order_by(Notification.created_at.desc()).paginate(
-        page=page, per_page=per_page, error_out=False
-    )
-    
-    return jsonify({
-        'success': True,
-        'data': [n.to_dict() for n in pagination.items],
-        'total': pagination.total,
-        'unread_count': Notification.query.filter_by(user_id=user_id, is_read=False).count() if user_id else 0
-    })
-
-
-@notification_bp.route('/notifications/<int:notification_id>', methods=['GET'])
-def get_notification(notification_id):
-    notification = Notification.query.get_or_404(notification_id)
-    notification.is_read = True
-    db.session.commit()
-    return jsonify({'success': True, 'data': notification.to_dict()})
-
-
-@notification_bp.route('/notifications/<int:notification_id>/read', methods=['POST'])
-def mark_as_read(notification_id):
-    notification = Notification.query.get_or_404(notification_id)
-    notification.is_read = True
-    db.session.commit()
-    return jsonify({'success': True, 'message': '已标记为已读'})
-
-
-@notification_bp.route('/notifications/read-all', methods=['POST'])
-def mark_all_as_read():
-    data = request.get_json()
-    user_id = data.get('user_id')
-    
-    if not user_id:
-        return jsonify({'success': False, 'message': '请提供user_id'}), 400
-    
-    notifications = Notification.query.filter_by(user_id=user_id, is_read=False).all()
-    for n in notifications:
-        n.is_read = True
-    db.session.commit()
-    
-    return jsonify({'success': True, 'message': f'已标记 {len(notifications)} 条通知为已读'})
-
-
-@notification_bp.route('/notifications', methods=['POST'])
-def create_notification():
-    data = request.get_json()
-    
-    user = User.query.get(data.get('user_id'))
-    if not user:
-        return jsonify({'success': False, 'message': '用户不存在'}), 404
-    
-    notification = Notification(
-        user_id=data['user_id'],
-        type=NotificationType(data['type']),
-        priority=NotificationPriority(data.get('priority', 'normal')),
-        title=data['title'],
-        content=data.get('content'),
-        related_type=data.get('related_type'),
-        related_id=data.get('related_id'),
-        link_url=data.get('link_url')
-    )
-    
-    db.session.add(notification)
-    db.session.commit()
-    
-    return jsonify({'success': True, 'data': notification.to_dict(), 'message': '通知创建成功'}), 201
-
-
-@notification_bp.route('/todos', methods=['GET'])
-def get_todos():
-    user_id = request.args.get('user_id', type=int)
-    status = request.args.get('status')
-    is_overdue = request.args.get('is_overdue', type=bool)
-    
-    query = Todo.query
-    if user_id:
-        query = query.filter_by(assignee_id=user_id)
-    if status:
-        query = query.filter_by(status=TodoStatus(status))
-    if is_overdue:
-        query = query.filter(Todo.due_date < date.today(), Todo.status != TodoStatus.COMPLETED)
-    
-    todos = query.order_by(Todo.due_date.asc(), Todo.priority.desc()).all()
-    return jsonify({'success': True, 'data': [t.to_dict() for t in todos]})
-
-
-@notification_bp.route('/todos', methods=['POST'])
-def create_todo():
-    data = request.get_json()
-    
-    assignee = User.query.get(data.get('assignee_id'))
-    if not assignee:
-        return jsonify({'success': False, 'message': '用户不存在'}), 404
-    
-    todo = Todo(
-        title=data['title'],
-        description=data.get('description'),
-        priority=NotificationPriority(data.get('priority', 'normal')),
-        status=TodoStatus.PENDING,
-        due_date=datetime.strptime(data['due_date'], '%Y-%m-%d').date() if data.get('due_date') else None,
-        assignee_id=data['assignee_id'],
-        creator_id=data.get('creator_id'),
-        related_type=data.get('related_type'),
-        related_id=data.get('related_id')
-    )
-    
-    db.session.add(todo)
-    db.session.commit()
-    
-    return jsonify({'success': True, 'data': todo.to_dict(), 'message': '待办创建成功'}), 201
-
-
-@notification_bp.route('/todos/<int:todo_id>', methods=['PUT'])
-def update_todo(todo_id):
-    todo = Todo.query.get_or_404(todo_id)
-    data = request.get_json()
-    
-    if 'status' in data:
-        todo.status = TodoStatus(data['status'])
-    if 'priority' in data:
-        todo.priority = NotificationPriority(data['priority'])
-    if 'title' in data:
-        todo.title = data['title']
-    if 'description' in data:
-        todo.description = data['description']
-    if 'due_date' in data and data['due_date']:
-        todo.due_date = datetime.strptime(data['due_date'], '%Y-%m-%d').date()
-    
-    db.session.commit()
-    return jsonify({'success': True, 'data': todo.to_dict(), 'message': '待办更新成功'})
-
-
-@notification_bp.route('/todos/<int:todo_id>/complete', methods=['POST'])
-def complete_todo(todo_id):
-    todo = Todo.query.get_or_404(todo_id)
-    todo.status = TodoStatus.COMPLETED
-    todo.completed_at = datetime.utcnow()
-    db.session.commit()
-    return jsonify({'success': True, 'data': todo.to_dict(), 'message': '待办已完成'})
-
-
-@notification_bp.route('/reminders/pickup', methods=['GET'])
-def get_pickup_reminders():
-    today = date.today()
-    now = datetime.now().time()
-    
-    reminders = []
-    children = Child.query.filter_by(status=ChildStatus.ACTIVE).all()
-    
-    for child in children:
-        attendance = Attendance.query.filter_by(
-            child_id=child.id,
-            attendance_date=today,
-            check_out_time=None
+    @staticmethod
+    def check_child_can_attend(child_id):
+        child = Child.query.get(child_id)
+        if not child:
+            return {
+                'can_attend': False,
+                'reason': '幼儿不存在',
+                'overdue_amount': 0
+            }
+        
+        active_semester = Semester.query.filter_by(is_active=True).first()
+        if not active_semester:
+            return {
+                'can_attend': True,
+                'reason': '无当前学期',
+                'overdue_amount': 0
+            }
+        
+        fee_account = FeeAccount.query.filter_by(
+            child_id=child_id,
+            semester_id=active_semester.id
         ).first()
         
-        if attendance and attendance.check_in_time:
-            if now >= time(16, 0) and now <= time(18, 0):
-                reminders.append({
-                    'child_id': child.id,
-                    'child_name': child.name,
-                    'parent_name': child.parent.name if child.parent else None,
-                    'parent_phone': child.parent.phone if child.parent else None,
-                    'check_in_time': str(attendance.check_in_time),
-                    'reminder_time': '放学接送时间'
+        if not fee_account:
+            return {
+                'can_attend': False,
+                'reason': '未创建费用账户，请先缴费',
+                'overdue_amount': 0
+            }
+        
+        if not fee_account.can_attend():
+            return {
+                'can_attend': False,
+                'reason': f'欠费禁止入园，当前余额不足',
+                'overdue_amount': float(abs(fee_account.balance)) if fee_account.balance < 0 else 0,
+                'account_status': fee_account.status.value
+            }
+        
+        return {
+            'can_attend': True,
+            'reason': '费用正常',
+            'overdue_amount': 0,
+            'balance': float(fee_account.balance) if fee_account.balance else 0
+        }
+    
+    @staticmethod
+    def create_fee_account(child_id, semester_id, class_level='小班'):
+        child = Child.query.get(child_id)
+        if not child:
+            return None, '幼儿不存在'
+        
+        semester = Semester.query.get(semester_id)
+        if not semester:
+            return None, '学期不存在'
+        
+        existing = FeeAccount.query.filter_by(
+            child_id=child_id,
+            semester_id=semester_id
+        ).first()
+        if existing:
+            return existing, '账户已存在'
+        
+        care_fee_standard = FeeStandard.query.filter_by(
+            fee_type=FeeType.CARE_FEE,
+            class_level=class_level,
+            semester_id=semester_id
+        ).first()
+        
+        meal_fee_standard = FeeStandard.query.filter_by(
+            fee_type=FeeType.MEAL_FEE,
+            class_level=class_level,
+            semester_id=semester_id
+        ).first()
+        
+        care_amount = care_fee_standard.amount if care_fee_standard else Decimal('0')
+        meal_amount = meal_fee_standard.amount if meal_fee_standard else Decimal('0')
+        frozen_amount = care_amount + meal_amount
+        
+        account = FeeAccount(
+            child_id=child_id,
+            semester_id=semester_id,
+            care_fee_standard=care_amount,
+            meal_fee_standard=meal_amount,
+            frozen_amount=frozen_amount,
+            paid_amount=Decimal('0'),
+            consumed_amount=Decimal('0'),
+            balance=Decimal('0'),
+            status=FeeStatus.NORMAL
+        )
+        
+        db.session.add(account)
+        db.session.commit()
+        
+        return account, '创建成功'
+    
+    @staticmethod
+    def calculate_refund_amount(account, unused_days):
+        if not account or not account.semester:
+            return Decimal('0')
+        
+        total_days = account.semester.get_total_days()
+        if total_days <= 0:
+            return Decimal('0')
+        
+        daily_care = account.care_fee_standard / Decimal(total_days) if account.care_fee_standard else Decimal('0')
+        daily_meal = account.meal_fee_standard / Decimal(total_days) if account.meal_fee_standard else Decimal('0')
+        total_daily = daily_care + daily_meal
+        
+        refund_amount = total_daily * Decimal(unused_days)
+        
+        if refund_amount > account.balance:
+            refund_amount = account.balance
+        
+        return max(refund_amount, Decimal('0'))
+    
+    @staticmethod
+    def create_refund(account_id, reason, unused_days, notes=None):
+        account = FeeAccount.query.get(account_id)
+        if not account:
+            return None, '费用账户不存在'
+        
+        refund_amount = FinanceService.calculate_refund_amount(account, unused_days)
+        
+        if refund_amount <= 0:
+            return None, '无可退金额'
+        
+        refund = Refund(
+            child_id=account.child_id,
+            account_id=account_id,
+            semester_id=account.semester_id,
+            amount=refund_amount,
+            reason=RefundReason(reason),
+            remaining_days=unused_days,
+            daily_rate=refund_amount / Decimal(unused_days) if unused_days > 0 else Decimal('0'),
+            status='pending',
+            notes=notes
+        )
+        
+        db.session.add(refund)
+        db.session.commit()
+        
+        return refund, '退款申请创建成功'
+    
+    @staticmethod
+    def approve_refund(refund_id, approver_id):
+        refund = Refund.query.get(refund_id)
+        if not refund:
+            return False, '退款记录不存在'
+        
+        if refund.status != 'pending':
+            return False, '退款已处理'
+        
+        account = FeeAccount.query.get(refund.account_id)
+        if not account:
+            return False, '费用账户不存在'
+        
+        if account.balance < refund.amount:
+            return False, '账户余额不足'
+        
+        refund.status = 'approved'
+        refund.approved_by = approver_id
+        refund.approved_at = datetime.utcnow()
+        
+        account.balance -= refund.amount
+        account.paid_amount -= refund.amount
+        
+        db.session.commit()
+        
+        return True, '退款审批通过'
+    
+    @staticmethod
+    def daily_fee_consumption():
+        today = date.today()
+        active_semester = Semester.query.filter_by(is_active=True).first()
+        
+        if not active_semester:
+            return 0
+        
+        attendances = Attendance.query.filter_by(
+            attendance_date=today,
+            status=AttendanceStatus.PRESENT
+        ).all()
+        
+        consumed_count = 0
+        
+        for attendance in attendances:
+            account = FeeAccount.query.filter_by(
+                child_id=attendance.child_id,
+                semester_id=active_semester.id
+            ).first()
+            
+            if not account:
+                continue
+            
+            total_days = active_semester.get_total_days()
+            if total_days <= 0:
+                continue
+            
+            daily_care = account.care_fee_standard / Decimal(total_days) if account.care_fee_standard else Decimal('0')
+            daily_meal = account.meal_fee_standard / Decimal(total_days) if account.meal_fee_standard else Decimal('0')
+            total_daily = daily_care + daily_meal
+            
+            consumption = FeeConsumption(
+                account_id=account.id,
+                child_id=attendance.child_id,
+                consumption_date=today,
+                care_fee_amount=daily_care,
+                meal_fee_amount=daily_meal,
+                total_amount=total_daily,
+                attendance_id=attendance.id
+            )
+            
+            account.consumed_amount += total_daily
+            account.balance -= total_daily
+            
+            db.session.add(consumption)
+            consumed_count += 1
+        
+        db.session.commit()
+        
+        return consumed_count
+    
+    @staticmethod
+    def check_overdue_accounts():
+        from app.config import Config
+        
+        active_semester = Semester.query.filter_by(is_active=True).first()
+        if not active_semester:
+            return []
+        
+        overdue_accounts = FeeAccount.query.filter(
+            FeeAccount.semester_id == active_semester.id,
+            FeeAccount.balance < 0,
+            FeeAccount.status != FeeStatus.OVERDUE
+        ).all()
+        
+        overdue_list = []
+        
+        for account in overdue_accounts:
+            if account.last_payment_date:
+                days_since_payment = (date.today() - account.last_payment_date).days
+            else:
+                days_since_payment = (date.today() - active_semester.start_date).days
+            
+            if days_since_payment >= Config.FEE_OVERDUE_DAYS:
+                account.status = FeeStatus.OVERDUE
+                account.overdue_days = days_since_payment
+                
+                overdue_list.append({
+                    'account_id': account.id,
+                    'child_id': account.child_id,
+                    'child_name': account.child.name if account.child else None,
+                    'overdue_amount': float(abs(account.balance)),
+                    'overdue_days': days_since_payment
                 })
-    
-    return jsonify({'success': True, 'data': reminders})
-
-
-from app.models.child import Child, Attendance, ChildStatus
-from datetime import time
-
-@notification_bp.route('/reminders/vaccines', methods=['GET'])
-def get_vaccine_reminders():
-    from app.models.health import Vaccination
-    
-    today = date.today()
-    next_week = today + timedelta(days=7)
-    
-    vaccinations = Vaccination.query.filter(
-        Vaccination.next_due_date >= today,
-        Vaccination.next_due_date <= next_week,
-        Vaccination.administered == False
-    ).all()
-    
-    reminders = [{
-        'child_id': v.child_id,
-        'child_name': v.child.name if v.child else None,
-        'vaccine_name': v.vaccine_name,
-        'due_date': v.next_due_date.isoformat() if v.next_due_date else None,
-        'days_until_due': (v.next_due_date - today).days if v.next_due_date else None
-    } for v in vaccinations]
-    
-    return jsonify({'success': True, 'data': reminders})
-
-
-@notification_bp.route('/reminders/overdue-fees', methods=['GET'])
-def get_overdue_fee_reminders():
-    from app.models.finance import FeeAccount, FeeStatus
-    
-    overdue_accounts = FeeAccount.query.filter(
-        FeeAccount.status == FeeStatus.OVERDUE,
-        FeeAccount.balance > 0
-    ).all()
-    
-    reminders = [{
-        'child_id': fa.child_id,
-        'child_name': fa.child.name if fa.child else None,
-        'overdue_amount': float(fa.balance),
-        'last_payment_date': fa.last_payment_date.isoformat() if fa.last_payment_date else None,
-        'overdue_days': (date.today() - fa.last_payment_date).days if fa.last_payment_date else None
-    } for fa in overdue_accounts]
-    
-    return jsonify({'success': True, 'data': reminders})
+        
+        db.session.commit()
+        
+        return overdue_list

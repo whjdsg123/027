@@ -1,95 +1,40 @@
-from datetime import datetime
-from app import db
-from werkzeug.security import generate_password_hash, check_password_hash
-from enum import Enum
+import os
+from datetime import timedelta
 
 
-class UserRole(Enum):
-    ADMIN = 'admin'
-    TEACHER = 'teacher'
-    PARENT = 'parent'
-
-
-class User(db.Model):
-    __tablename__ = 'users'
+class Config:
+    SECRET_KEY = os.environ.get('SECRET_KEY') or 'kindergarten-secret-key-2024'
+    SQLALCHEMY_DATABASE_URI = os.environ.get('DATABASE_URL') or \
+        'sqlite:///kindergarten.db'
+    SQLALCHEMY_TRACK_MODIFICATIONS = False
     
-    id = db.Column(db.Integer, primary_key=True)
-    username = db.Column(db.String(80), unique=True, nullable=False)
-    email = db.Column(db.String(120), unique=True, nullable=False)
-    password_hash = db.Column(db.String(256), nullable=False)
-    role = db.Column(db.Enum(UserRole), nullable=False)
-    name = db.Column(db.String(80), nullable=False)
-    phone = db.Column(db.String(20))
-    is_active = db.Column(db.Boolean, default=True)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
-    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    JWT_SECRET_KEY = os.environ.get('JWT_SECRET_KEY') or 'jwt-secret-key-2024'
+    JWT_ACCESS_TOKEN_EXPIRES = timedelta(hours=24)
     
-    def set_password(self, password):
-        self.password_hash = generate_password_hash(password)
+    MAIL_SERVER = os.environ.get('MAIL_SERVER') or 'smtp.gmail.com'
+    MAIL_PORT = int(os.environ.get('MAIL_PORT') or 587)
+    MAIL_USE_TLS = os.environ.get('MAIL_USE_TLS', 'true').lower() == 'true'
+    MAIL_USERNAME = os.environ.get('MAIL_USERNAME')
+    MAIL_PASSWORD = os.environ.get('MAIL_PASSWORD')
+    MAIL_DEFAULT_SENDER = os.environ.get('MAIL_DEFAULT_SENDER') or 'noreply@kindergarten.com'
+    MAIL_DEBUG = False
     
-    def check_password(self, password):
-        return check_password_hash(self.password_hash, password)
+    UPLOAD_FOLDER = os.path.join(os.path.dirname(__file__), '..', 'uploads')
+    MAX_CONTENT_LENGTH = 16 * 1024 * 1024
+    ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif', 'pdf', 'doc', 'docx'}
     
-    def to_dict(self):
-        return {
-            'id': self.id,
-            'username': self.username,
-            'email': self.email,
-            'role': self.role.value,
-            'name': self.name,
-            'phone': self.phone,
-            'is_active': self.is_active,
-            'created_at': self.created_at.isoformat() if self.created_at else None
-        }
-
-
-class Teacher(db.Model):
-    __tablename__ = 'teachers'
+    SCHEDULER_API_ENABLED = True
+    SCHEDULER_TIMEZONE = 'Asia/Shanghai'
     
-    id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
-    teacher_no = db.Column(db.String(20), unique=True, nullable=False)
-    position = db.Column(db.String(50))
-    qualification = db.Column(db.String(100))
-    hire_date = db.Column(db.Date)
+    SMS_ACCESS_KEY_ID = os.environ.get('SMS_ACCESS_KEY_ID')
+    SMS_ACCESS_KEY_SECRET = os.environ.get('SMS_ACCESS_KEY_SECRET')
+    SMS_SIGN_NAME = os.environ.get('SMS_SIGN_NAME') or '幼儿园'
+    SMS_TEMPLATE_CODE = os.environ.get('SMS_TEMPLATE_CODE')
     
-    user = db.relationship('User', backref='teacher_profile')
+    FEE_OVERDUE_DAYS = 7
+    VACCINE_REMINDER_DAYS = 7
+    PICKUP_REMINDER_HOUR = 16
+    PICKUP_REMINDER_MINUTE = 0
     
-    def to_dict(self):
-        return {
-            'id': self.id,
-            'user_id': self.user_id,
-            'teacher_no': self.teacher_no,
-            'position': self.position,
-            'qualification': self.qualification,
-            'hire_date': self.hire_date.isoformat() if self.hire_date else None,
-            'name': self.user.name if self.user else None
-        }
-
-
-class Class(db.Model):
-    __tablename__ = 'classes'
-    
-    id = db.Column(db.Integer, primary_key=True)
-    class_name = db.Column(db.String(50), nullable=False)
-    class_no = db.Column(db.String(20), unique=True, nullable=False)
-    level = db.Column(db.String(20), nullable=False)
-    capacity = db.Column(db.Integer, default=30)
-    current_count = db.Column(db.Integer, default=0)
-    head_teacher_id = db.Column(db.Integer, db.ForeignKey('teachers.id'))
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
-    
-    head_teacher = db.relationship('Teacher', backref='managed_classes')
-    
-    def to_dict(self):
-        return {
-            'id': self.id,
-            'class_name': self.class_name,
-            'class_no': self.class_no,
-            'level': self.level,
-            'capacity': self.capacity,
-            'current_count': self.current_count,
-            'head_teacher_id': self.head_teacher_id,
-            'head_teacher_name': self.head_teacher.user.name if self.head_teacher else None,
-            'created_at': self.created_at.isoformat() if self.created_at else None
-        }
+    ACHIEVEMENT_DUPLICATE_THRESHOLD_HIGH = 0.8
+    ACHIEVEMENT_DUPLICATE_THRESHOLD_MEDIUM = 0.5

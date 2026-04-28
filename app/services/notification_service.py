@@ -1,242 +1,290 @@
-from datetime import datetime, date, timedelta
-from flask import Blueprint, request, jsonify
+from datetime import datetime, date, time, timedelta
+from flask import current_app
 from app import db
-from app.models.notification import Notification, Todo, NotificationType, NotificationPriority, TodoStatus
-from app.models.child import Child
+from app.models.notification import Notification, NotificationType, NotificationPriority, Todo, TodoStatus, NotificationTemplate
 from app.models.user import User
-
-notification_bp = Blueprint('notification', __name__)
-
-
-@notification_bp.route('/notifications', methods=['GET'])
-def get_notifications():
-    user_id = request.args.get('user_id', type=int)
-    is_read = request.args.get('is_read', type=bool)
-    type_filter = request.args.get('type')
-    page = request.args.get('page', 1, type=int)
-    per_page = request.args.get('per_page', 20, type=int)
-    
-    query = Notification.query
-    if user_id:
-        query = query.filter_by(user_id=user_id)
-    if is_read is not None:
-        query = query.filter_by(is_read=is_read)
-    if type_filter:
-        query = query.filter_by(type=NotificationType(type_filter))
-    
-    pagination = query.order_by(Notification.created_at.desc()).paginate(
-        page=page, per_page=per_page, error_out=False
-    )
-    
-    return jsonify({
-        'success': True,
-        'data': [n.to_dict() for n in pagination.items],
-        'total': pagination.total,
-        'unread_count': Notification.query.filter_by(user_id=user_id, is_read=False).count() if user_id else 0
-    })
-
-
-@notification_bp.route('/notifications/<int:notification_id>', methods=['GET'])
-def get_notification(notification_id):
-    notification = Notification.query.get_or_404(notification_id)
-    notification.is_read = True
-    db.session.commit()
-    return jsonify({'success': True, 'data': notification.to_dict()})
-
-
-@notification_bp.route('/notifications/<int:notification_id>/read', methods=['POST'])
-def mark_as_read(notification_id):
-    notification = Notification.query.get_or_404(notification_id)
-    notification.is_read = True
-    db.session.commit()
-    return jsonify({'success': True, 'message': '已标记为已读'})
-
-
-@notification_bp.route('/notifications/read-all', methods=['POST'])
-def mark_all_as_read():
-    data = request.get_json()
-    user_id = data.get('user_id')
-    
-    if not user_id:
-        return jsonify({'success': False, 'message': '请提供user_id'}), 400
-    
-    notifications = Notification.query.filter_by(user_id=user_id, is_read=False).all()
-    for n in notifications:
-        n.is_read = True
-    db.session.commit()
-    
-    return jsonify({'success': True, 'message': f'已标记 {len(notifications)} 条通知为已读'})
-
-
-@notification_bp.route('/notifications', methods=['POST'])
-def create_notification():
-    data = request.get_json()
-    
-    user = User.query.get(data.get('user_id'))
-    if not user:
-        return jsonify({'success': False, 'message': '用户不存在'}), 404
-    
-    notification = Notification(
-        user_id=data['user_id'],
-        type=NotificationType(data['type']),
-        priority=NotificationPriority(data.get('priority', 'normal')),
-        title=data['title'],
-        content=data.get('content'),
-        related_type=data.get('related_type'),
-        related_id=data.get('related_id'),
-        link_url=data.get('link_url')
-    )
-    
-    db.session.add(notification)
-    db.session.commit()
-    
-    return jsonify({'success': True, 'data': notification.to_dict(), 'message': '通知创建成功'}), 201
-
-
-@notification_bp.route('/todos', methods=['GET'])
-def get_todos():
-    user_id = request.args.get('user_id', type=int)
-    status = request.args.get('status')
-    is_overdue = request.args.get('is_overdue', type=bool)
-    
-    query = Todo.query
-    if user_id:
-        query = query.filter_by(assignee_id=user_id)
-    if status:
-        query = query.filter_by(status=TodoStatus(status))
-    if is_overdue:
-        query = query.filter(Todo.due_date < date.today(), Todo.status != TodoStatus.COMPLETED)
-    
-    todos = query.order_by(Todo.due_date.asc(), Todo.priority.desc()).all()
-    return jsonify({'success': True, 'data': [t.to_dict() for t in todos]})
-
-
-@notification_bp.route('/todos', methods=['POST'])
-def create_todo():
-    data = request.get_json()
-    
-    assignee = User.query.get(data.get('assignee_id'))
-    if not assignee:
-        return jsonify({'success': False, 'message': '用户不存在'}), 404
-    
-    todo = Todo(
-        title=data['title'],
-        description=data.get('description'),
-        priority=NotificationPriority(data.get('priority', 'normal')),
-        status=TodoStatus.PENDING,
-        due_date=datetime.strptime(data['due_date'], '%Y-%m-%d').date() if data.get('due_date') else None,
-        assignee_id=data['assignee_id'],
-        creator_id=data.get('creator_id'),
-        related_type=data.get('related_type'),
-        related_id=data.get('related_id')
-    )
-    
-    db.session.add(todo)
-    db.session.commit()
-    
-    return jsonify({'success': True, 'data': todo.to_dict(), 'message': '待办创建成功'}), 201
-
-
-@notification_bp.route('/todos/<int:todo_id>', methods=['PUT'])
-def update_todo(todo_id):
-    todo = Todo.query.get_or_404(todo_id)
-    data = request.get_json()
-    
-    if 'status' in data:
-        todo.status = TodoStatus(data['status'])
-    if 'priority' in data:
-        todo.priority = NotificationPriority(data['priority'])
-    if 'title' in data:
-        todo.title = data['title']
-    if 'description' in data:
-        todo.description = data['description']
-    if 'due_date' in data and data['due_date']:
-        todo.due_date = datetime.strptime(data['due_date'], '%Y-%m-%d').date()
-    
-    db.session.commit()
-    return jsonify({'success': True, 'data': todo.to_dict(), 'message': '待办更新成功'})
-
-
-@notification_bp.route('/todos/<int:todo_id>/complete', methods=['POST'])
-def complete_todo(todo_id):
-    todo = Todo.query.get_or_404(todo_id)
-    todo.status = TodoStatus.COMPLETED
-    todo.completed_at = datetime.utcnow()
-    db.session.commit()
-    return jsonify({'success': True, 'data': todo.to_dict(), 'message': '待办已完成'})
-
-
-@notification_bp.route('/reminders/pickup', methods=['GET'])
-def get_pickup_reminders():
-    today = date.today()
-    now = datetime.now().time()
-    
-    reminders = []
-    children = Child.query.filter_by(status=ChildStatus.ACTIVE).all()
-    
-    for child in children:
-        attendance = Attendance.query.filter_by(
-            child_id=child.id,
-            attendance_date=today,
-            check_out_time=None
-        ).first()
-        
-        if attendance and attendance.check_in_time:
-            if now >= time(16, 0) and now <= time(18, 0):
-                reminders.append({
-                    'child_id': child.id,
-                    'child_name': child.name,
-                    'parent_name': child.parent.name if child.parent else None,
-                    'parent_phone': child.parent.phone if child.parent else None,
-                    'check_in_time': str(attendance.check_in_time),
-                    'reminder_time': '放学接送时间'
-                })
-    
-    return jsonify({'success': True, 'data': reminders})
-
-
 from app.models.child import Child, Attendance, ChildStatus
-from datetime import time
-
-@notification_bp.route('/reminders/vaccines', methods=['GET'])
-def get_vaccine_reminders():
-    from app.models.health import Vaccination
-    
-    today = date.today()
-    next_week = today + timedelta(days=7)
-    
-    vaccinations = Vaccination.query.filter(
-        Vaccination.next_due_date >= today,
-        Vaccination.next_due_date <= next_week,
-        Vaccination.administered == False
-    ).all()
-    
-    reminders = [{
-        'child_id': v.child_id,
-        'child_name': v.child.name if v.child else None,
-        'vaccine_name': v.vaccine_name,
-        'due_date': v.next_due_date.isoformat() if v.next_due_date else None,
-        'days_until_due': (v.next_due_date - today).days if v.next_due_date else None
-    } for v in vaccinations]
-    
-    return jsonify({'success': True, 'data': reminders})
+from app.models.health import Vaccination
+from app.models.finance import FeeAccount, FeeStatus, Semester
 
 
-@notification_bp.route('/reminders/overdue-fees', methods=['GET'])
-def get_overdue_fee_reminders():
-    from app.models.finance import FeeAccount, FeeStatus
+class NotificationService:
     
-    overdue_accounts = FeeAccount.query.filter(
-        FeeAccount.status == FeeStatus.OVERDUE,
-        FeeAccount.balance > 0
-    ).all()
+    @staticmethod
+    def create_notification(user_id, notification_type, title, content, 
+                           related_type=None, related_id=None, 
+                           priority=NotificationPriority.NORMAL,
+                           scheduled_send_time=None):
+        notification = Notification(
+            user_id=user_id,
+            type=NotificationType(notification_type),
+            priority=priority,
+            title=title,
+            content=content,
+            related_type=related_type,
+            related_id=related_id,
+            scheduled_send_time=scheduled_send_time
+        )
+        
+        db.session.add(notification)
+        db.session.commit()
+        
+        return notification
     
-    reminders = [{
-        'child_id': fa.child_id,
-        'child_name': fa.child.name if fa.child else None,
-        'overdue_amount': float(fa.balance),
-        'last_payment_date': fa.last_payment_date.isoformat() if fa.last_payment_date else None,
-        'overdue_days': (date.today() - fa.last_payment_date).days if fa.last_payment_date else None
-    } for fa in overdue_accounts]
+    @staticmethod
+    def send_pickup_reminders():
+        from app.config import Config
+        
+        today = date.today()
+        now = datetime.now().time()
+        
+        target_time = time(Config.PICKUP_REMINDER_HOUR, Config.PICKUP_REMINDER_MINUTE)
+        
+        if now < target_time:
+            return [], '未到提醒时间'
+        
+        children = Child.query.filter_by(status=ChildStatus.ACTIVE).all()
+        
+        reminders_sent = []
+        
+        for child in children:
+            attendance = Attendance.query.filter_by(
+                child_id=child.id,
+                attendance_date=today,
+                check_out_time=None
+            ).first()
+            
+            if not attendance or not attendance.check_in_time:
+                continue
+            
+            if child.parent_id:
+                existing = Notification.query.filter(
+                    Notification.user_id == child.parent_id,
+                    Notification.type == NotificationType.PICKUP_REMINDER,
+                    db.func.date(Notification.created_at) == today
+                ).first()
+                
+                if not existing:
+                    title = f"【接送提醒：{child.name}"
+                    content = f"您的孩子{child.name}今日已入园，现在是放学时间，请及时接送。\n入园时间：{attendance.check_in_time}"
+                    
+                    notification = NotificationService.create_notification(
+                        user_id=child.parent_id,
+                        notification_type='pickup_reminder',
+                        title=title,
+                        content=content,
+                        related_type='child',
+                        related_id=child.id,
+                        priority=NotificationPriority.HIGH
+                    )
+                    
+                    reminders_sent.append({
+                        'child_id': child.id,
+                        'child_name': child.name,
+                        'parent_id': child.parent_id,
+                        'notification_id': notification.id
+                    })
+        
+        return reminders_sent, f'已发送 {len(reminders_sent)} 条接送提醒'
     
-    return jsonify({'success': True, 'data': reminders})
+    @staticmethod
+    def send_vaccine_reminders():
+        from app.config import Config
+        
+        today = date.today()
+        reminder_days = Config.VACCINE_REMINDER_DAYS
+        reminder_date = today + timedelta(days=reminder_days)
+        
+        vaccinations = Vaccination.query.filter(
+            Vaccination.next_due_date >= today,
+            Vaccination.next_due_date <= reminder_date,
+            Vaccination.administered == False
+        ).all()
+        
+        reminders_sent = []
+        
+        for v in vaccinations:
+            child = Child.query.get(v.child_id)
+            if not child or not child.parent_id:
+                continue
+            
+            existing = Notification.query.filter(
+                Notification.user_id == child.parent_id,
+                Notification.type == NotificationType.VACCINE_REMINDER,
+                Notification.related_id == v.id,
+                db.func.date(Notification.created_at) == today
+            ).first()
+            
+            if existing:
+                continue
+            
+            days_until = (v.next_due_date - today).days
+            title = f"【疫苗提醒】{child.name}的疫苗即将到期"
+            content = f"您的孩子{child.name}的{v.vaccine_name}疫苗将于{v.next_due_date}到期（还有{days_until}天），请及时带孩子接种。"
+            
+            notification = NotificationService.create_notification(
+                user_id=child.parent_id,
+                notification_type='vaccine_reminder',
+                title=title,
+                content=content,
+                related_type='vaccination',
+                related_id=v.id,
+                priority=NotificationPriority.HIGH
+            )
+            
+            reminders_sent.append({
+                'child_id': child.id,
+                'child_name': child.name,
+                'vaccine_name': v.vaccine_name,
+                'due_date': v.next_due_date.isoformat() if v.next_due_date else None,
+                'days_until': days_until,
+                'notification_id': notification.id
+            })
+        
+        return reminders_sent, f'已发送 {len(reminders_sent)} 条疫苗到期提醒'
+    
+    @staticmethod
+    def send_fee_reminders():
+        active_semester = Semester.query.filter_by(is_active=True).first()
+        if not active_semester:
+            return [], '无当前学期'
+        
+        overdue_accounts = FeeAccount.query.filter(
+            FeeAccount.semester_id == active_semester.id,
+            FeeAccount.balance < 0
+        ).all()
+        
+        reminders_sent = []
+        
+        for account in overdue_accounts:
+            child = Child.query.get(account.child_id)
+            if not child or not child.parent_id:
+                continue
+            
+            existing = Notification.query.filter(
+                Notification.user_id == child.parent_id,
+                Notification.type == NotificationType.FEE_REMINDER,
+                db.func.date(Notification.created_at) == date.today()
+            ).first()
+            
+            if existing:
+                continue
+            
+            overdue_amount = abs(float(account.balance))
+            is_overdue = account.status == FeeStatus.OVERDUE
+            
+            if is_overdue:
+                title = f"【紧急提醒】{child.name}欠费已禁止入园"
+                content = f"您的孩子{child.name}因欠费已被禁止入园。\n当前欠费金额：¥{overdue_amount:.2f}\n请尽快缴费以恢复孩子的入园资格。"
+                priority = NotificationPriority.URGENT
+            else:
+                title = f"【缴费提醒】{child.name}费用余额不足"
+                content = f"您的孩子{child.name}的费用账户余额不足。\n当前余额：¥{float(account.balance):.2f}\n请及时缴费，避免影响孩子入园。"
+                priority = NotificationPriority.HIGH
+            
+            notification = NotificationService.create_notification(
+                user_id=child.parent_id,
+                notification_type='fee_reminder',
+                title=title,
+                content=content,
+                related_type='fee_account',
+                related_id=account.id,
+                priority=priority
+            )
+            
+            reminders_sent.append({
+                'child_id': child.id,
+                'child_name': child.name,
+                'overdue_amount': overdue_amount,
+                'is_overdue': is_overdue,
+                'notification_id': notification.id
+            })
+        
+        return reminders_sent, f'已发送 {len(reminders_sent)} 条费用提醒'
+    
+    @staticmethod
+    def send_achievement_notification(achievement, action='approved', user_id=None):
+        child = Child.query.get(achievement.child_id)
+        if not child:
+            return None
+        
+        if action == 'submitted':
+            title = f"【新成果】{child.name}有新的成长成果待审核"
+            content = f"教师提交了{child.name}的新成长成果：{achievement.title}\n请及时审核。"
+            admins = User.query.filter_by(role='admin').all()
+            for admin in admins:
+                NotificationService.create_notification(
+                    user_id=admin.id,
+                    notification_type='approval_notice',
+                    title=title,
+                    content=content,
+                    related_type='achievement',
+                    related_id=achievement.id,
+                    priority=NotificationPriority.NORMAL
+                )
+        
+        elif action == 'approved' and child.parent_id:
+            title = f"【成果通过】{child.name}的成长成果已审核通过"
+            content = f"您的孩子{child.name}的成长成果：{achievement.title}已通过审核并入档。\n快去查看吧！"
+            NotificationService.create_notification(
+                user_id=child.parent_id,
+                notification_type='achievement_notice',
+                title=title,
+                content=content,
+                related_type='achievement',
+                related_id=achievement.id,
+                priority=NotificationPriority.NORMAL
+            )
+        
+        elif action == 'rejected' and child.parent_id:
+            title = f"【成果驳回】{child.name}的成长成果审核未通过"
+            content = f"您的孩子{child.name}的成长成果：{achievement.title}审核未通过。\n如有疑问，请联系老师了解详情。"
+            NotificationService.create_notification(
+                user_id=child.parent_id,
+                notification_type='achievement_notice',
+                title=title,
+                content=content,
+                related_type='achievement',
+                related_id=achievement.id,
+                priority=NotificationPriority.NORMAL
+            )
+        
+        return True
+    
+    @staticmethod
+    def get_unread_count(user_id):
+        return Notification.query.filter_by(
+            user_id=user_id,
+            is_read=False
+        ).count()
+    
+    @staticmethod
+    def get_pending_todos(user_id=None):
+        query = Todo.query.filter(
+            Todo.status.in_([TodoStatus.PENDING, TodoStatus.IN_PROGRESS])
+        )
+        if user_id:
+            query = query.filter_by(assignee_id=user_id)
+        return query.order_by(Todo.due_date.asc()).all()
+    
+    @staticmethod
+    def create_todo(title, description, assignee_id, creator_id=None,
+                      due_date=None, due_time=None, priority=NotificationPriority.NORMAL,
+                      related_type=None, related_id=None):
+        todo = Todo(
+            title=title,
+            description=description,
+            priority=priority,
+            status=TodoStatus.PENDING,
+            due_date=due_date,
+            due_time=due_time,
+            assignee_id=assignee_id,
+            creator_id=creator_id,
+            related_type=related_type,
+            related_id=related_id
+        )
+        
+        db.session.add(todo)
+        db.session.commit()
+        
+        return todo
